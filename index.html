@@ -145,6 +145,7 @@ input,select,textarea{font:inherit;color:var(--ink);border:1px solid var(--line)
     <h4>Lớp hiển thị</h4>
     <label><input type="checkbox" data-l="lots" checked> Ô đất</label>
     <label><input type="checkbox" data-l="bld" checked> Khối công trình</label>
+    <label><input type="checkbox" data-l="ham"> Tầng hầm (làm mờ nền)</label>
     <label><input type="checkbox" data-l="map" checked> Bản đồ nền (ảnh vệ tinh)</label>
     <label><input type="checkbox" data-l="roads" checked> Đường, vỉa hè</label>
     <label><input type="checkbox" data-l="ctx" checked> Giao thông khu vực</label>
@@ -254,7 +255,7 @@ canvas.addEventListener('contextmenu', e => e.preventDefault());
 scene.add(new THREE.HemisphereLight('#ffffff', '#9fb3c8', 1.6));
 const sun = new THREE.DirectionalLight('#fff6e8', 1.6); sun.position.set(-2000, 3000, 1500); scene.add(sun);
 
-const G = {}; for (const k of ['lots', 'bld', 'trees', 'roads', 'ctx', 'water', 'phase']) { G[k] = new THREE.Group(); scene.add(G[k]); }   // G.map tạo ở phần nền bên dưới
+const G = {}; for (const k of ['lots', 'bld', 'ham', 'trees', 'roads', 'ctx', 'water', 'phase']) { G[k] = new THREE.Group(); scene.add(G[k]); }   // G.map tạo ở phần nền bên dưới
 G.phase.visible = true;
 const V = (x, y) => new THREE.Vector2(x, y);
 function shapeOf(poly) {
@@ -321,7 +322,7 @@ DATA.phases.forEach(p => fat(p.o, p.mau, 6.5, 1.7, 1, 7));
 // Màu khối: b.mau (nếu script dựng đã gán) → nhóm theo loại đất của lô (DATA.nhom[loai].thap / .de) → bảng KC theo kiểu khối
 const NHOM = DATA.nhom || {};
 const KC = { tower: '#F3F1EC', tmdv: '#CFE0F2', school: '#F4D9B5', shop: '#EFE3D0', shopL: '#EFE3D0', outlet: '#EADFCB', cc: '#D9E8D0', low: '#EFE3D0', pod: '#B9C7DA' };
-const blds = [];
+const blds = [], hams = [];
 // vân mặt đứng: vạch sàn 3,4 m + đố kính dọc (UV của ExtrudeGeometry tính theo mét)
 function facadeTex(w, h, line, mul, bg) {
   const c = document.createElement('canvas'); c.width = 64; c.height = 64; const x = c.getContext('2d');
@@ -422,6 +423,25 @@ DATA.bld.forEach(b => {
   const e = new THREE.LineSegments(new THREE.EdgesGeometry(g, 30), new THREE.LineBasicMaterial({ color: kinh ? '#FFFFFF' : '#7C8798', transparent: true, opacity: kinh ? .5 : .55 }));
   m.add(e); G.bld.add(m); blds.push(m);
 });
+// tầng hầm: dựng theo tang_ct nhóm 'ham' (cao độ sàn, chiều cao tầng), ranh = ranh ô đất (DT hầm ≈ DT ô); bật lớp 'Tầng hầm' thì làm mờ nền để nhìn xuyên xuống
+function nenMo(on) {
+  ground.material.transparent = true; ground.material.opacity = on ? .22 : 1; ground.material.needsUpdate = true;
+  G.map.children.forEach(m => { m.material.transparent = true; m.material.opacity = on ? .3 : 1; m.material.needsUpdate = true; });
+}
+DATA.lots.forEach(l => {
+  const H = (l.tang_ct || []).filter(t => t.nhom === 'ham' && t.cao_do != null); if (!H.length || !l.poly?.o) return;
+  const cols = { B1: '#B9C2CF', B2: '#A7B1C0', B3: '#97A3B5', B4: '#8895A9' };
+  H.forEach(t => {
+    const hh = t.cao_tang || 3.3, g = new THREE.ExtrudeGeometry(shapeOf({ o: l.poly.o, h: l.poly.h || [] }), { depth: hh - .15, bevelEnabled: false });
+    g.rotateX(-Math.PI / 2);
+    const col = new THREE.Color(cols[t.ma] || '#9AA6B8'), mat = new THREE.MeshStandardMaterial({ color: col, metalness: .03, roughness: .85, transparent: true, opacity: .92 });
+    const m = new THREE.Mesh(g, mat); m.position.y = t.cao_do + .05;
+    m.userData = { lot: l.ma, t: 'bld', b: { lot: l.ma, h: 0 }, fl: t, y0: t.cao_do, y1: t.cao_do + hh, col, op: mat.opacity };
+    m.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 30), new THREE.LineBasicMaterial({ color: '#5B6678', transparent: true, opacity: .7 })));
+    G.ham.add(m); hams.push(m);
+  });
+});
+G.ham.visible = false;
 // cây
 {
   const tr = DATA.trees, n = tr.length, M = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();
@@ -525,7 +545,7 @@ const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
 function pick(e) {
   const r = canvas.getBoundingClientRect(); mouse.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
   ray.setFromCamera(mouse, camera);
-  const objs = [...(G.bld.visible ? blds : []), ...(G.lots.visible ? Object.values(lotMesh) : [])];
+  const objs = [...(G.bld.visible ? blds : []), ...(G.ham.visible ? hams : []), ...(G.lots.visible ? Object.values(lotMesh) : [])];
   const hit = ray.intersectObjects(objs, false).find(h => h.object.visible && (h.object.material.opacity > .3));
   return hit?.object.userData;
 }
@@ -543,6 +563,8 @@ function tipFloor(u) {
       h += `</table><div class="mc-h">Mẫu căn và phòng (${t.mau_can.length} mẫu)</div>` + t.mau_can.map(c => `<details class="mc"><summary><b>${esc(c.mau)}</b> · ${c.loai}${c.tang_tren_duplex ? ' (tầng trên)' : ' · ' + c.sl + ' căn'}${c.dt_tt ? ' · ' + nf(c.dt_tt, 1) + ' m²' : ''}</summary>` +
         (c.phong?.length ? c.phong.map(p => `<span class="ph">${esc(p[0])}${p[1] > 1 ? ' ×' + p[1] : ''}${p[2] ? ' ' + nf(p[2], 1) + ' m²' : ''}</span>`).join('') + `<div class="k">Bản vẽ ${esc(c.ma_bv || '?')} · ${esc(c.nguon_phong || '')}</div>` : '<div class="k">Chưa đọc được phòng</div>') + '</details>').join('') + '<table>';
     }
+  } else if (t.nhom === 'ham') {
+    h += row('Đỗ xe', m2(t.do_xe)) + (t.khoang_chay?.length ? row('Khoang cháy', t.khoang_chay.map(k => k[0].replace('Khoang ', 'K') + ': ' + nf(k[1], 1) + ' m²').join('<br>')) : '');
   } else if (t.nhom === 'de') {
     h += row('TMDV', t.tmdv ? m2(t.tmdv) + (t.so_kiot ? ` · ${t.so_kiot} kiot` : '') : null) + row('Giao thông TMDV', m2(t.giao_thong_tmdv)) + row('Nhóm trẻ', m2(t.nhom_tre)) + row('Sinh hoạt cộng đồng', m2(t.shcd)) + row('Bể bơi', m2(t.be_boi));
   }
@@ -554,7 +576,7 @@ function glow(m, on, k) { if (m) { m.material.emissive.set(on ? '#F59E0B' : '#00
 function hover(m) { if (HOV === m) return; if (HOV !== SELF) glow(HOV, false); HOV = m; if (m && m !== SELF) glow(m, true, .3); }
 // bấm vào một tầng -> hiện bảng thông số tầng (cạnh thẻ thông tin); bấm chỗ khác -> ẩn
 function showFloor(u) {
-  glow(SELF, false); SELF = u ? blds.find(m => m.userData === u) : null; glow(SELF, true, .55);
+  glow(SELF, false); SELF = u ? [...blds, ...hams].find(m => m.userData === u) : null; glow(SELF, true, .55);
   let el = $('#flinfo'); if (!el) { el = document.createElement('div'); el.id = 'flinfo'; el.className = 'box'; $('#stage').appendChild(el); }
   if (!u) { el.classList.add('hide'); return; }
   el.innerHTML = `<button class="x" id="fl-x">✕</button>${tipFloor(u)}`; el.classList.remove('hide');
@@ -565,7 +587,7 @@ canvas.addEventListener('pointermove', e => {
   tip.classList.remove('big');
   if (!u) { tip.style.display = 'none'; canvas.style.cursor = ''; hover(null); return; }
   const l = LOT[u.lot]; canvas.style.cursor = 'pointer';
-  hover(u.fl ? blds.find(m => m.userData === u) : null);
+  hover(u.fl ? [...blds, ...hams].find(m => m.userData === u) : null);
   tip.innerHTML = u.fl ? `<b>${esc(u.fl.ten)}</b> · cao độ ${nf(u.fl.cao_do, 1)} m <span style="opacity:.7">(bấm để xem thông số)</span>` : `<b>${esc(u.lot)}</b> · ${esc(l?.chuc_nang || '')}${u.t === 'bld' ? ` · ${u.b.ten ? esc(u.b.ten) : u.b.tang + ' tầng'}` : ''}`;
   const r = stage.getBoundingClientRect(); tip.style.display = 'block';
   tip.style.left = e.clientX - r.left + 14 + 'px'; tip.style.top = e.clientY - r.top + 10 + 'px';
@@ -748,7 +770,7 @@ function nowLine() { document.querySelectorAll('.g-now').forEach(n => n.style.le
 // ---------- điều khiển ----------
 function setMode(m) { MODE = m; document.querySelectorAll('#modes button').forEach(b => b.classList.toggle('on', b.dataset.m === m)); recolor(); }
 document.querySelectorAll('#modes button').forEach(b => b.onclick = () => setMode(b.dataset.m));
-document.querySelectorAll('#layers input[data-l]').forEach(c => c.onchange = () => { if (c.dataset.l === 'lab') showLab = c.checked; else G[c.dataset.l].visible = c.checked; });
+document.querySelectorAll('#layers input[data-l]').forEach(c => c.onchange = () => { if (c.dataset.l === 'lab') showLab = c.checked; else { G[c.dataset.l].visible = c.checked; if (c.dataset.l === 'ham') nenMo(c.checked); } });
 document.querySelectorAll('.views button').forEach(b => b.onclick = () => b.dataset.v === 'all' ? view('top', null, SITE_D * 1.8) : view(b.dataset.v, ctl.target.clone(), camera.position.distanceTo(ctl.target)));
 $('#lotlist').innerHTML = DATA.lots.map(l => `<option value="${esc(l.ma)}">${esc(l.chuc_nang)}</option>`).join('');
 $('#q').onchange = e => { const v = e.target.value.trim().toUpperCase(); const l = DATA.lots.find(x => x.ma.toUpperCase() === v) || DATA.lots.find(x => x.ma.toUpperCase().includes(v)); if (l) select(l.ma, true); };
@@ -772,6 +794,7 @@ window.PI = { DATA, OV, select, setMode, setDate, focusLot };
 </script>
 </body>
 </html>
+
 
 
 
